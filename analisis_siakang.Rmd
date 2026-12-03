@@ -1,0 +1,179 @@
+---
+title: "Analisis Kepuasan Pengguna Aplikasi SIAKANG Menggunakan Regresi Linear Berganda"
+author: "Kelompok Statistika - Fakultas Teknik Untirta"
+date: "2026-12-01"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Persiapan Library dan Data
+
+Pastikan paket-paket berikut sudah terinstal di RStudio (`readxl`, `dplyr`, `psych`, `car`, `lmtest`, `ggplot2`). Jika belum terinstal, jalankan perintah `install.packages(c("readxl", "dplyr", "psych", "car", "lmtest", "ggplot2"))` satu kali di Console.
+
+```{r load-data}
+library(readxl)
+library(dplyr)
+library(psych)
+library(car)
+library(lmtest)
+library(ggplot2)
+
+# Membaca file Excel hasil kuesioner
+df <- read_excel("Statistika UAS (Responses).xlsx", sheet = "Form Responses 1")
+
+# Mapping jawaban Skala Likert ke angka 1 - 5
+likert_map <- c(
+  "Sangat Tidak Setuju" = 1,
+  "Tidak Setuju" = 2,
+  "Netral" = 3,
+  "Setuju" = 4,
+  "Sangat Setuju" = 5
+)
+
+# Mengonversi 16 kolom indikator (kolom ke-4 sampai ke-19) ke numerik
+df_num <- df
+for (i in 4:19) {
+  df_num[[i]] <- as.numeric(likert_map[df[[i]]])
+}
+
+# Menghitung skor total per variabel (rentang 4 - 20)
+df_analisis <- data.frame(
+  Prodi    = df[[2]],
+  Angkatan = as.factor(df[[3]]),
+  X1       = rowSums(df_num[, 4:7]),    # Kemudahan Penggunaan
+  X2       = rowSums(df_num[, 8:11]),   # Kualitas Informasi
+  X3       = rowSums(df_num[, 12:15]),  # Kualitas Sistem
+  Y        = rowSums(df_num[, 16:19])   # Kepuasan Pengguna
+)
+
+head(df_analisis)
+```
+
+## 2. Statistik Deskriptif dan Profil Responden
+
+```{r deskriptif}
+# Sebaran Program Studi dan Angkatan
+table(df_analisis$Prodi)
+table(df_analisis$Angkatan)
+
+# Statistik deskriptif skor total variabel X1, X2, X3, dan Y
+describe(df_analisis[, c("X1", "X2", "X3", "Y")])
+```
+
+## 3. Uji Validitas dan Reliabilitas Kuesioner
+
+```{r validitas-reliabilitas}
+# Fungsi bantu untuk uji validitas Pearson (korelasi butir vs total variabel)
+uji_validitas <- function(data_item, nama_var) {
+  cat("\n=== Uji Validitas:", nama_var, "===\n")
+  total <- rowSums(data_item)
+  for (j in seq_along(data_item)) {
+    tes <- cor.test(data_item[[j]], total, method = "pearson")
+    cat(sprintf("Butir %d: r = %.3f, p = %.4f\n", j, tes$estimate, tes$p.value))
+  }
+}
+
+uji_validitas(df_num[, 4:7],   "X1 (Kemudahan Penggunaan)")
+uji_validitas(df_num[, 8:11],  "X2 (Kualitas Informasi)")
+uji_validitas(df_num[, 12:15], "X3 (Kualitas Sistem)")
+uji_validitas(df_num[, 16:19], "Y (Kepuasan Pengguna)")
+
+# Uji Reliabilitas Cronbach's Alpha
+cat("\n=== Cronbach's Alpha ===\n")
+cat("X1:", round(psych::alpha(df_num[, 4:7])$total$raw_alpha, 3), "\n")
+cat("X2:", round(psych::alpha(df_num[, 8:11])$total$raw_alpha, 3), "\n")
+cat("X3:", round(psych::alpha(df_num[, 12:15])$total$raw_alpha, 3), "\n")
+cat("Y :", round(psych::alpha(df_num[, 16:19])$total$raw_alpha, 3), "\n")
+```
+
+## 4. Estimasi Model Regresi Linear Berganda (OLS)
+
+```{r regresi}
+model <- lm(Y ~ X1 + X2 + X3, data = df_analisis)
+summary(model)
+```
+
+## 5. Uji Asumsi Klasik dan Deteksi Outlier
+
+```{r asumsi-klasik}
+# 1. Uji Multikolinearitas (VIF)
+cat("=== VIF ===\n")
+print(vif(model))
+
+# 2. Uji Linearitas (Ramsey RESET)
+cat("\n=== Ramsey RESET ===\n")
+print(resettest(model, power = 2, type = "fitted"))
+
+# 3. Uji Normalitas Residual (Shapiro-Wilk)
+cat("\n=== Shapiro-Wilk ===\n")
+print(shapiro.test(residuals(model)))
+
+# 4. Uji Homoskedastisitas (Breusch-Pagan)
+cat("\n=== Breusch-Pagan ===\n")
+print(bptest(model))
+
+# 5. Uji Autokorelasi (Breusch-Godfrey)
+cat("\n=== Breusch-Godfrey ===\n")
+print(bgtest(model, order = 1))
+
+# Deteksi Outlier (Cook's Distance & Standardized Residuals)
+cooks_d <- cooks.distance(model)
+std_res <- rstandard(model)
+cat("\nMax Cook's Distance:", round(max(cooks_d), 3), "\n")
+cat("Indeks outlier (|std_res| > 3):", which(abs(std_res) > 3), "\n")
+```
+
+## 6. Evaluasi Kemampuan Prediksi (Train-Test Split & RMSE)
+
+```{r evaluasi-rmse}
+set.seed(42)
+n <- nrow(df_analisis)
+train_idx <- sample(seq_len(n), size = floor(0.8 * n)) # 40 data latih, 10 data uji
+
+train_data <- df_analisis[train_idx, ]
+test_data  <- df_analisis[-train_idx, ]
+
+model_train <- lm(Y ~ X1 + X2 + X3, data = train_data)
+pred_test   <- predict(model_train, newdata = test_data)
+
+rmse_test <- sqrt(mean((test_data$Y - pred_test)^2))
+cat(sprintf("RMSE Data Uji (n = %d): %.3f poin\n", nrow(test_data), rmse_test))
+```
+
+## 7. Visualisasi Ilmiah: Nilai Aktual vs Prediksi (300 dpi)
+
+```{r plot-ilmiah, fig.width=6, fig.height=5, dpi=300}
+plot_df <- data.frame(
+  Prediksi = fitted(model),
+  Aktual   = df_analisis$Y
+)
+
+batas_min <- min(c(plot_df$Prediksi, plot_df$Aktual)) - 1
+batas_max <- max(c(plot_df$Prediksi, plot_df$Aktual)) + 1
+
+p <- ggplot(plot_df, aes(x = Prediksi, y = Aktual)) +
+  geom_point(color = "#233D63", size = 2.8, alpha = 0.85) +
+  geom_abline(intercept = 0, slope = 1, color = "#7A283A", linewidth = 1.1) +
+  labs(
+    x = "Prediksi model (skor)",
+    y = "Aktual (skor)"
+  ) +
+  coord_cartesian(xlim = c(batas_min, batas_max), ylim = c(batas_min, batas_max)) +
+  theme_classic(base_size = 12) +
+  theme(
+    axis.line = element_line(color = "#333333", linewidth = 0.6),
+    axis.text = element_text(color = "#111111")
+  )
+
+print(p)
+
+# Simpan otomatis sebagai gambar resolusi tinggi 300 dpi untuk poster
+ggsave("gambar1_aktual_vs_prediksi_R.png", plot = p, width = 6, height = 5, dpi = 300)
+```
