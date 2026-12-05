@@ -1,179 +1,528 @@
 ---
-title: "Analisis Kepuasan Pengguna Aplikasi SIAKANG Menggunakan Regresi Linear Berganda"
-author: "Kelompok Statistika - Fakultas Teknik Untirta"
-date: "2026-12-01"
+title: "Analisis Kepuasan Pengguna SIAKANG dengan Regresi Linear Berganda"
+author: "Kelompok 8 Statistika kelas B26"
+date: "`r format(Sys.Date(), '%d-%m-%Y')`"
 output:
   html_document:
     toc: true
     toc_float: true
     theme: cosmo
+    code_folding: show
+params:
+  file_data: "Statistika_UAS_(Responses).xlsx"
+  kelompok: "Kelompok 8"                         # GANTI
+  anggota: "Daffa fawwaaz nafis (3337260060)| Arkan alfalah (3337260087) | Maura aletha (3337260119) | Azzam putra raihan (3337260075) | Akhmad Reza Pahlevy (3337260085)"
+editor_options: 
+  markdown: 
+    wrap: 72
 ---
 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.align = "center")
 ```
 
-## 1. Persiapan Library dan Data
+# 0. Persiapan
 
-Pastikan paket-paket berikut sudah terinstal di RStudio (`readxl`, `dplyr`, `psych`, `car`, `lmtest`, `ggplot2`). Jika belum terinstal, jalankan perintah `install.packages(c("readxl", "dplyr", "psych", "car", "lmtest", "ggplot2"))` satu kali di Console.
+Package yang dipakai: `readxl`, `dplyr`, `tidyr`, `ggplot2`, `knitr`,
+`car`, `lmtest`, `psych`.
 
-```{r load-data}
+```{r paket}
+paket <- c("readxl", "dplyr", "tidyr", "ggplot2", "knitr",
+           "car", "lmtest", "psych")
+belum <- paket[!paket %in% rownames(installed.packages())]
+if (length(belum) > 0) install.packages(belum)
+
 library(readxl)
 library(dplyr)
-library(psych)
-library(car)
-library(lmtest)
+library(tidyr)
 library(ggplot2)
 
-# Membaca file Excel hasil kuesioner
-df <- read_excel("Statistika UAS (Responses).xlsx", sheet = "Form Responses 1")
+dir.create("output", showWarnings = FALSE)
 
-# Mapping jawaban Skala Likert ke angka 1 - 5
-likert_map <- c(
-  "Sangat Tidak Setuju" = 1,
-  "Tidak Setuju" = 2,
-  "Netral" = 3,
-  "Setuju" = 4,
-  "Sangat Setuju" = 5
-)
-
-# Mengonversi 16 kolom indikator (kolom ke-4 sampai ke-19) ke numerik
-df_num <- df
-for (i in 4:19) {
-  df_num[[i]] <- as.numeric(likert_map[df[[i]]])
-}
-
-# Menghitung skor total per variabel (rentang 4 - 20)
-df_analisis <- data.frame(
-  Prodi    = df[[2]],
-  Angkatan = as.factor(df[[3]]),
-  X1       = rowSums(df_num[, 4:7]),    # Kemudahan Penggunaan
-  X2       = rowSums(df_num[, 8:11]),   # Kualitas Informasi
-  X3       = rowSums(df_num[, 12:15]),  # Kualitas Sistem
-  Y        = rowSums(df_num[, 16:19])   # Kepuasan Pengguna
-)
-
-head(df_analisis)
+# ---- Fungsi bantu format angka (koma desimal, p < 0,001) ----
+fmt     <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",")
+fmt_p   <- function(p) ifelse(p < 0.001, "< 0,001", paste0("= ", fmt(p, 3)))
+p_tabel <- function(p) ifelse(p < 0.001, "< 0,001", fmt(p, 3))
+bintang <- function(p) ifelse(p < 0.001, "***", ifelse(p < 0.01, "**", ifelse(p < 0.05, "*", "")))
+persen  <- function(x) paste0(round(x * 100), "%")
 ```
 
-## 2. Statistik Deskriptif dan Profil Responden
+# 1. Data dan Skala Likert
+
+```{r data}
+kandidat  <- c(params$file_data,
+               "Statistika_UAS_(Responses).xlsx",
+               file.path("data", params$file_data))
+file_data <- kandidat[file.exists(kandidat)][1]
+if (is.na(file_data)) {
+  stop("File data tidak ditemukan. Taruh file .xlsx satu folder dengan Rmd ini ",
+       "atau ubah params$file_data di bagian atas.")
+}
+
+raw <- read_excel(file_data, sheet = 1)
+stopifnot(ncol(raw) >= 19)   # 3 kolom identitas + 16 butir
+
+# Nama kolom singkat: X1_1..X1_4, X2_1.., X3_1.., Y_1..
+nama_butir <- c(paste0("X1_", 1:4), paste0("X2_", 1:4),
+                paste0("X3_", 1:4), paste0("Y_", 1:4))
+df <- raw[, 1:19]
+names(df) <- c("Timestamp", "Prodi", "Angkatan", nama_butir)
+
+# Skala Likert -> angka 1-5
+peta_likert <- c("Sangat Tidak Setuju" = 1, "Tidak Setuju" = 2, "Netral" = 3,
+                 "Setuju" = 4, "Sangat Setuju" = 5)
+
+df <- df %>%
+  mutate(across(all_of(nama_butir),
+                ~ unname(peta_likert[trimws(as.character(.x))])))
+
+if (sum(is.na(df[nama_butir])) > 0) {
+  stop("Ada jawaban yang tidak cocok dengan skala Likert. Periksa ejaan jawaban.")
+}
+
+# Periode pengumpulan data (Timestamp bisa berupa tanggal atau angka serial Excel)
+ts <- if (inherits(df$Timestamp, "POSIXct")) as.Date(df$Timestamp) else
+  as.Date(as.numeric(df$Timestamp), origin = "1899-12-30")
+periode <- paste(format(min(ts), "%d/%m/%Y"), "-", format(max(ts), "%d/%m/%Y"))
+
+items <- as.data.frame(df[nama_butir])
+
+# Skor total per variabel (rentang 4 - 20)
+dat <- df %>%
+  transmute(
+    Prodi    = trimws(Prodi),
+    Angkatan = factor(as.integer(Angkatan)),
+    X1 = rowSums(across(starts_with("X1_"))),   # Kemudahan Penggunaan
+    X2 = rowSums(across(starts_with("X2_"))),   # Kualitas Informasi
+    X3 = rowSums(across(starts_with("X3_"))),   # Kualitas Sistem
+    Y  = rowSums(across(starts_with("Y_")))     # Kepuasan Pengguna
+  )
+
+n_resp <- nrow(dat)
+cat("Jumlah responden:", n_resp, "| Periode:", periode, "\n")
+head(dat)
+```
+
+## Penjelasan
+
+Tabel ini merupakan hasil skrip dari data file .xlsx, gunanya untuk
+mengurutkan, memilah, dan merapihkan data-data dari file .xlsx, agar
+bisa dilihat dengan lebih mudah dan dipahami.
+
+# 2. Statistik Deskriptif dan Profil Responden
 
 ```{r deskriptif}
-# Sebaran Program Studi dan Angkatan
-table(df_analisis$Prodi)
-table(df_analisis$Angkatan)
+knitr::kable(as.data.frame(sort(table(dat$Prodi), decreasing = TRUE)),
+             col.names = c("Program Studi", "n"), caption = "Tabel 1. Sebaran program studi")
+knitr::kable(as.data.frame(table(dat$Angkatan)),
+             col.names = c("Angkatan", "n"), caption = "Tabel 2. Sebaran angkatan")
 
-# Statistik deskriptif skor total variabel X1, X2, X3, dan Y
-describe(df_analisis[, c("X1", "X2", "X3", "Y")])
+deskriptif <- data.frame(
+  Variabel = c("X1 Kemudahan Penggunaan", "X2 Kualitas Informasi",
+               "X3 Kualitas Sistem", "Y Kepuasan Pengguna"),
+  Rerata   = sapply(dat[c("X1", "X2", "X3", "Y")], mean),
+  SD       = sapply(dat[c("X1", "X2", "X3", "Y")], sd),
+  Median   = sapply(dat[c("X1", "X2", "X3", "Y")], median),
+  Min      = sapply(dat[c("X1", "X2", "X3", "Y")], min),
+  Maks     = sapply(dat[c("X1", "X2", "X3", "Y")], max),
+  row.names = NULL
+)
+knitr::kable(deskriptif, digits = 2, caption = "Tabel 3. Statistik deskriptif skor total (rentang 4-20)")
+
+# Korelasi antarvariabel
+knitr::kable(cor(dat[c("X1", "X2", "X3", "Y")]), digits = 3,
+             caption = "Tabel 4. Matriks korelasi Pearson")
 ```
 
-## 3. Uji Validitas dan Reliabilitas Kuesioner
+## 2.1 Distribusi jawaban Likert (untuk grafik poster)
+
+```{r likert-dist}
+label_var <- c(X1 = "Kemudahan Penggunaan", X2 = "Kualitas Informasi",
+               X3 = "Kualitas Sistem",      Y  = "Kepuasan Pengguna")
+
+likert_dist <- items %>%
+  pivot_longer(everything(), names_to = "butir", values_to = "skor") %>%
+  mutate(var = sub("_.*", "", butir)) %>%
+  count(var, skor) %>%
+  complete(var, skor = 1:5, fill = list(n = 0)) %>%
+  group_by(var) %>%
+  mutate(pct = n / sum(n)) %>%
+  ungroup()
+
+pct_setuju <- likert_dist %>% filter(skor >= 4) %>% group_by(var) %>%
+  summarise(pct = sum(pct), .groups = "drop")
+knitr::kable(pct_setuju %>% mutate(pct = persen(pct)),
+             col.names = c("Variabel", "% jawaban Setuju / Sangat Setuju"))
+```
+
+# 3. Uji Validitas dan Reliabilitas
+
+Validitas memakai korelasi Pearson antara skor butir dan skor total
+variabel; butir valid bila *r* hitung \> *r* tabel (taraf 5%, uji dua
+arah, db = n - 2). Reliabilitas memakai Cronbach's alpha (reliabel bila
+alpha \>= 0,70).
 
 ```{r validitas-reliabilitas}
-# Fungsi bantu untuk uji validitas Pearson (korelasi butir vs total variabel)
-uji_validitas <- function(data_item, nama_var) {
-  cat("\n=== Uji Validitas:", nama_var, "===\n")
-  total <- rowSums(data_item)
-  for (j in seq_along(data_item)) {
-    tes <- cor.test(data_item[[j]], total, method = "pearson")
-    cat(sprintf("Butir %d: r = %.3f, p = %.4f\n", j, tes$estimate, tes$p.value))
-  }
+r_tabel <- function(n, a = 0.05) {
+  db <- n - 2
+  tt <- qt(1 - a / 2, db)
+  tt / sqrt(tt^2 + db)
+}
+r_kritis <- r_tabel(n_resp)
+
+uji_validitas <- function(prefix) {
+  x     <- items[, grep(paste0("^", prefix, "_"), names(items)), drop = FALSE]
+  total <- rowSums(x)
+  data.frame(
+    Variabel = prefix,
+    Butir    = names(x),
+    r        = sapply(x, function(i) cor(i, total)),
+    p        = sapply(x, function(i) cor.test(i, total)$p.value),
+    row.names = NULL
+  )
 }
 
-uji_validitas(df_num[, 4:7],   "X1 (Kemudahan Penggunaan)")
-uji_validitas(df_num[, 8:11],  "X2 (Kualitas Informasi)")
-uji_validitas(df_num[, 12:15], "X3 (Kualitas Sistem)")
-uji_validitas(df_num[, 16:19], "Y (Kepuasan Pengguna)")
+valid_tab <- bind_rows(lapply(c("X1", "X2", "X3", "Y"), uji_validitas)) %>%
+  mutate(Status = ifelse(r > r_kritis, "Valid", "Tidak valid"))
 
-# Uji Reliabilitas Cronbach's Alpha
-cat("\n=== Cronbach's Alpha ===\n")
-cat("X1:", round(psych::alpha(df_num[, 4:7])$total$raw_alpha, 3), "\n")
-cat("X2:", round(psych::alpha(df_num[, 8:11])$total$raw_alpha, 3), "\n")
-cat("X3:", round(psych::alpha(df_num[, 12:15])$total$raw_alpha, 3), "\n")
-cat("Y :", round(psych::alpha(df_num[, 16:19])$total$raw_alpha, 3), "\n")
+knitr::kable(valid_tab %>% mutate(r = round(r, 3), p = p_tabel(p)),
+             caption = paste0("Tabel 5. Uji validitas (r tabel = ", fmt(r_kritis, 3), ")"))
+
+alpha_tab <- data.frame(
+  Variabel = c("X1", "X2", "X3", "Y"),
+  alpha = sapply(c("X1", "X2", "X3", "Y"), function(v) {
+    x <- items[, grep(paste0("^", v, "_"), names(items)), drop = FALSE]
+    suppressWarnings(suppressMessages(psych::alpha(x)$total$raw_alpha))
+  }),
+  row.names = NULL
+) %>% mutate(Status = ifelse(alpha >= 0.70, "Reliabel", "Tidak reliabel"))
+
+knitr::kable(alpha_tab, digits = 3, caption = "Tabel 6. Reliabilitas (Cronbach's alpha)")
 ```
 
-## 4. Estimasi Model Regresi Linear Berganda (OLS)
+# 4. Kualitas Data: Missing, Pola Jawaban, Outlier Univariat, Bias Sampel
+
+```{r kualitas-data}
+seragam   <- apply(items, 1, function(r) length(unique(r)) == 1)   # semua butir sama
+duplikat  <- sum(duplicated(items))
+out_iqr   <- sapply(dat[c("X1", "X2", "X3", "Y")], function(v) length(boxplot.stats(v)$out))
+
+prodi_top <- names(sort(table(dat$Prodi), decreasing = TRUE))[1]
+pct_prodi <- mean(dat$Prodi == prodi_top)
+ang_top   <- names(sort(table(dat$Angkatan), decreasing = TRUE))[1]
+pct_ang   <- mean(dat$Angkatan == ang_top)
+
+kualitas <- data.frame(
+  Pemeriksaan = c("Data hilang (missing)",
+                  "Responden dengan 16 jawaban identik (straight-lining)",
+                  "Baris jawaban duplikat",
+                  "Outlier univariat (aturan IQR) pada X1, X2, X3, Y",
+                  paste0("Proporsi prodi terbanyak (", prodi_top, ")"),
+                  paste0("Proporsi angkatan terbanyak (", ang_top, ")")),
+  Hasil = c(sum(is.na(df)),
+            sum(seragam),
+            duplikat,
+            paste(out_iqr, collapse = " / "),
+            persen(pct_prodi),
+            persen(pct_ang))
+)
+knitr::kable(kualitas, caption = "Tabel 7. Ringkasan pemeriksaan kualitas data")
+```
+
+Catatan: sampel sangat didominasi satu program studi dan satu angkatan
+(bias seleksi/*convenience sampling*), sehingga hasil tidak bisa
+digeneralisasi ke seluruh mahasiswa Fakultas Teknik. Responden dengan
+jawaban seragam tetap dipertahankan, lalu dampak outlier diuji pada
+bagian 6.2.
+
+# 5. Estimasi Model Regresi Linear Berganda (OLS)
+
+Model:
+$Y = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \beta_3 X_3 + \varepsilon$
 
 ```{r regresi}
-model <- lm(Y ~ X1 + X2 + X3, data = df_analisis)
-summary(model)
+model <- lm(Y ~ X1 + X2 + X3, data = dat)
+sm    <- summary(model)
+sm
+
+ci   <- confint(model)
+koef <- data.frame(B = sm$coefficients[, 1], SE = sm$coefficients[, 2],
+                   t = sm$coefficients[, 3], p = sm$coefficients[, 4],
+                   lo = ci[, 1], hi = ci[, 2])
+
+fs     <- sm$fstatistic
+p_F    <- unname(pf(fs[1], fs[2], fs[3], lower.tail = FALSE))
+df_res <- model$df.residual
+r2     <- sm$r.squared
+r2adj  <- sm$adj.r.squared
+
+nama_var <- c("(Intercept)" = "Konstanta", X1 = "Kemudahan Penggunaan (X1)",
+              X2 = "Kualitas Informasi (X2)", X3 = "Kualitas Sistem (X3)")
+
+tabel_regresi <- data.frame(
+  Variabel = unname(nama_var[rownames(koef)]),
+  B  = fmt(koef$B, 2),
+  SE = fmt(koef$SE, 2),
+  t  = fmt(koef$t, 2),
+  p  = paste0(p_tabel(koef$p), bintang(koef$p))
+)
+knitr::kable(tabel_regresi,
+  caption = paste0("Tabel 8. Hasil regresi linear berganda terhadap kepuasan pengguna (n = ", n_resp, "). ",
+                   "R\u00b2 = ", fmt(r2, 3), "; R\u00b2 adj. = ", fmt(r2adj, 3),
+                   "; F(3, ", df_res, ") = ", fmt(unname(fs[1]), 2), ", p ", fmt_p(p_F),
+                   ". *p < 0,05; **p < 0,01; ***p < 0,001."))
 ```
 
-## 5. Uji Asumsi Klasik dan Deteksi Outlier
+# 6. Uji Asumsi Klasik dan Diagnostik
+
+## 6.1 Lima uji asumsi
 
 ```{r asumsi-klasik}
-# 1. Uji Multikolinearitas (VIF)
-cat("=== VIF ===\n")
-print(vif(model))
+t_reset <- lmtest::resettest(model, power = 2, type = "fitted")
+t_sw    <- shapiro.test(residuals(model))
+t_bp    <- lmtest::bptest(model)
+t_bg    <- lmtest::bgtest(model, order = 1)   # data diurutkan menurut waktu pengisian
+vif_v   <- car::vif(model)
 
-# 2. Uji Linearitas (Ramsey RESET)
-cat("\n=== Ramsey RESET ===\n")
-print(resettest(model, power = 2, type = "fitted"))
+asumsi <- data.frame(
+  Nama = c("linearitas", "normalitas residual", "homoskedastisitas",
+           "autokorelasi", "multikolinearitas"),
+  Uji  = c("RESET (linearitas)", "Shapiro-Wilk (normalitas)",
+           "Breusch-Pagan (homoskedastisitas)", "Breusch-Godfrey (autokorelasi)",
+           "VIF maks. (multikolinearitas)"),
+  Statistik = c(paste0("F = ",  fmt(unname(t_reset$statistic), 3)),
+                paste0("W = ",  fmt(unname(t_sw$statistic), 3)),
+                paste0("BP = ", fmt(unname(t_bp$statistic), 2)),
+                paste0("LM = ", fmt(unname(t_bg$statistic), 2)),
+                paste0("VIF = ", fmt(max(vif_v), 2))),
+  p = c(t_reset$p.value, t_sw$p.value, t_bp$p.value, t_bg$p.value, NA),
+  stringsAsFactors = FALSE
+)
+asumsi$Terpenuhi <- c(asumsi$p[1:4] > 0.05, max(vif_v) < 5)
 
-# 3. Uji Normalitas Residual (Shapiro-Wilk)
-cat("\n=== Shapiro-Wilk ===\n")
-print(shapiro.test(residuals(model)))
+knitr::kable(
+  data.frame(Uji = asumsi$Uji, Statistik = asumsi$Statistik,
+             p = ifelse(is.na(asumsi$p), "-", p_tabel(asumsi$p)),
+             Hasil = ifelse(asumsi$Terpenuhi, "Terpenuhi", "Tidak terpenuhi")),
+  caption = "Tabel 9. Hasil uji asumsi klasik (taraf signifikansi 5%; VIF aman bila < 5)")
 
-# 4. Uji Homoskedastisitas (Breusch-Pagan)
-cat("\n=== Breusch-Pagan ===\n")
-print(bptest(model))
-
-# 5. Uji Autokorelasi (Breusch-Godfrey)
-cat("\n=== Breusch-Godfrey ===\n")
-print(bgtest(model, order = 1))
-
-# Deteksi Outlier (Cook's Distance & Standardized Residuals)
-cooks_d <- cooks.distance(model)
-std_res <- rstandard(model)
-cat("\nMax Cook's Distance:", round(max(cooks_d), 3), "\n")
-cat("Indeks outlier (|std_res| > 3):", which(abs(std_res) > 3), "\n")
+cat("\nVIF per variabel:\n"); print(round(vif_v, 2))
 ```
 
-## 6. Evaluasi Kemampuan Prediksi (Train-Test Split & RMSE)
+Catatan: uji Breusch-Godfrey pada data survei lintas-individu hanya
+formalitas (urutan responden = urutan waktu mengisi, bukan deret waktu),
+jadi hasilnya dibaca sebagai petunjuk, bukan bukti kuat.
+
+## 6.2 Outlier, pengamatan berpengaruh, dan analisis sensitivitas
+
+```{r outlier}
+cooks_d <- cooks.distance(model)
+std_res <- rstandard(model)
+idx_cook <- which(cooks_d > 1)        # sangat berpengaruh
+idx_res  <- which(abs(std_res) > 3)   # residual ekstrem
+
+cat("Cook's D maks.      :", round(max(cooks_d), 3), "\n")
+cat("Cook's D > 1        : responden ke-", idx_cook, "\n")
+cat("Cook's D > 4/n      :", sum(cooks_d > 4 / n_resp), "responden\n")
+cat("|residual baku| > 3 : responden ke-", idx_res, "\n")
+
+# Sensitivitas: model diulang tanpa pengamatan yang sangat berpengaruh
+if (length(idx_cook) > 0) {
+  model_s <- lm(Y ~ X1 + X2 + X3, data = dat[-idx_cook, ])
+} else {
+  model_s <- model
+}
+sm_s   <- summary(model_s)
+koef_s <- data.frame(B = sm_s$coefficients[, 1], p = sm_s$coefficients[, 4])
+cat("\nSensitivitas (tanpa responden ke-", idx_cook, "): R2 =", round(sm_s$r.squared, 3), "\n")
+print(round(koef_s, 4))
+cat("Shapiro-Wilk residual (tanpa outlier): p =",
+    round(shapiro.test(residuals(model_s))$p.value, 3), "\n")
+
+par(mfrow = c(2, 2)); plot(model); par(mfrow = c(1, 1))
+```
+
+# 7. Evaluasi Kemampuan Prediksi
+
+Data dibagi 80:20 (acak, `set.seed(42)`). Karena data uji hanya 10
+pengamatan, ditambahkan *leave-one-out cross-validation* (LOOCV) yang
+lebih stabil.
 
 ```{r evaluasi-rmse}
 set.seed(42)
-n <- nrow(df_analisis)
-train_idx <- sample(seq_len(n), size = floor(0.8 * n)) # 40 data latih, 10 data uji
-
-train_data <- df_analisis[train_idx, ]
-test_data  <- df_analisis[-train_idx, ]
+train_idx  <- sample(seq_len(n_resp), size = floor(0.8 * n_resp))
+train_data <- dat[train_idx, ]
+test_data  <- dat[-train_idx, ]
 
 model_train <- lm(Y ~ X1 + X2 + X3, data = train_data)
 pred_test   <- predict(model_train, newdata = test_data)
 
-rmse_test <- sqrt(mean((test_data$Y - pred_test)^2))
-cat(sprintf("RMSE Data Uji (n = %d): %.3f poin\n", nrow(test_data), rmse_test))
+rmse      <- function(a, p) sqrt(mean((a - p)^2))
+rmse_test <- rmse(test_data$Y, pred_test)
+rmse_base <- rmse(test_data$Y, mean(train_data$Y))             # pembanding: tebak rerata
+rmse_loo  <- sqrt(mean((residuals(model) / (1 - hatvalues(model)))^2))
+rmse_in   <- rmse(dat$Y, fitted(model))
+sd_y      <- sd(dat$Y)
+
+knitr::kable(data.frame(
+  Ukuran = c(paste0("RMSE data uji (n = ", nrow(test_data), ")"),
+             "RMSE pembanding (menebak rerata data latih)",
+             "RMSE LOOCV (n = 50)", "RMSE dalam sampel", "SD Y"),
+  Nilai = round(c(rmse_test, rmse_base, rmse_loo, rmse_in, sd_y), 3)),
+  caption = "Tabel 10. Evaluasi prediksi (satuan: poin skor Y, rentang 4-20)")
 ```
 
-## 7. Visualisasi Ilmiah: Nilai Aktual vs Prediksi (300 dpi)
+# 8. Visualisasi Ilmiah
 
-```{r plot-ilmiah, fig.width=6, fig.height=5, dpi=300}
-plot_df <- data.frame(
-  Prediksi = fitted(model),
-  Aktual   = df_analisis$Y
-)
+Satu gambar, satu pesan; sumbu bernama; warna tetap terbaca bila dicetak
+hitam putih.
 
-batas_min <- min(c(plot_df$Prediksi, plot_df$Aktual)) - 1
-batas_max <- max(c(plot_df$Prediksi, plot_df$Aktual)) + 1
+```{r tema-gambar}
+pal <- c(navy = "#0B2C6B", navy2 = "#233D63", gold = "#FFC400", orange = "#F59E0B",
+         maroon = "#7A283A", light = "#EDF1FA", ink = "#1B1B1B", grey = "#5B6577")
 
-p <- ggplot(plot_df, aes(x = Prediksi, y = Aktual)) +
-  geom_point(color = "#233D63", size = 2.8, alpha = 0.85) +
-  geom_abline(intercept = 0, slope = 1, color = "#7A283A", linewidth = 1.1) +
-  labs(
-    x = "Prediksi model (skor)",
-    y = "Aktual (skor)"
-  ) +
+tema_gambar <- theme_classic(base_size = 9) +
+  theme(plot.title = element_text(face = "bold", size = 9.5, colour = pal[["navy"]], hjust = 0),
+        plot.title.position = "plot",
+        axis.title = element_text(size = 8.5),
+        axis.text  = element_text(size = 8, colour = pal[["ink"]]),
+        axis.line  = element_line(colour = "#333333", linewidth = 0.5),
+        legend.position = "bottom",
+        legend.key.size = unit(0.3, "cm"),
+        legend.text = element_text(size = 7.5),
+        legend.margin = margin(0, 0, 0, 0),
+        plot.margin = margin(4, 6, 2, 4))
+```
+
+**Gambar 1.** Distribusi jawaban Likert per variabel.
+
+```{r fig-likert, fig.width=6, fig.height=3.6, dpi=300}
+lik_col <- c("1" = "#7A283A", "2" = "#C98B97", "3" = "#D9DEE8", "4" = "#7C9BD1", "5" = "#0B2C6B")
+
+lik <- likert_dist %>%
+  arrange(var, skor) %>%
+  group_by(var) %>%
+  mutate(xmax = cumsum(pct), xmin = xmax - pct, xmid = (xmin + xmax) / 2) %>%
+  ungroup() %>%
+  mutate(yy = 5 - match(var, c("X1", "X2", "X3", "Y")),   # X1 di atas, Y di bawah
+         skor = factor(skor, levels = 1:5),
+         warna_teks = ifelse(skor %in% c("2", "3"), "gelap", "terang"),
+         label = ifelse(pct >= 0.07, persen(pct), ""))
+
+fig_likert <- ggplot(lik) +
+  geom_rect(aes(xmin = xmin, xmax = xmax, ymin = yy - 0.38, ymax = yy + 0.38, fill = skor)) +
+  geom_text(aes(x = xmid, y = yy, label = label, colour = warna_teks), size = 2.6) +
+  scale_fill_manual(values = lik_col, name = NULL,
+                    labels = c("STS", "TS", "N", "S", "SS")) +
+  scale_colour_manual(values = c(gelap = "#1B1B1B", terang = "white"), guide = "none") +
+  scale_x_continuous(labels = function(x) paste0(x * 100, "%"), expand = c(0, 0)) +
+  scale_y_continuous(breaks = 1:4,
+                     labels = c("Kepuasan\n(Y)", "Kualitas\nSistem (X3)",
+                                "Kualitas\nInformasi (X2)", "Kemudahan\nPenggunaan (X1)")) +
+  guides(fill = guide_legend(nrow = 1)) +
+  labs(title = "(a) Distribusi jawaban Likert", x = "Proporsi jawaban", y = NULL) +
+  tema_gambar
+print(fig_likert)
+ggsave("output/canva_grafik_likert.png", fig_likert, width = 6, height = 3.6, dpi = 300, bg = "white")
+```
+
+**Gambar 2.** Koefisien regresi dengan selang kepercayaan 95%.
+
+```{r fig-forest, fig.width=6, fig.height=3.6, dpi=300}
+fr <- koef[c("X1", "X2", "X3"), ] %>%
+  mutate(var = c("Kemudahan\nPenggunaan (X1)", "Kualitas\nInformasi (X2)", "Kualitas\nSistem (X3)"),
+         var = factor(var, levels = rev(var)),
+         sig = ifelse(p < 0.05, "Signifikan (p < 0,05)", "Tidak signifikan"),
+         label = paste0("B = ", fmt(B, 2), bintang(p)))
+
+fig_forest <- ggplot(fr, aes(y = var)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "#555555") +
+  geom_segment(aes(x = lo, xend = hi, yend = var, colour = sig), linewidth = 1.1) +
+  geom_point(aes(x = B, colour = sig, shape = sig), size = 3) +
+  geom_text(aes(x = B, label = label), vjust = -1.1, size = 2.9, colour = pal[["ink"]]) +
+  scale_colour_manual(values = c("Signifikan (p < 0,05)" = pal[["navy"]],
+                                 "Tidak signifikan" = pal[["maroon"]]), name = NULL) +
+  scale_shape_manual(values = c("Signifikan (p < 0,05)" = 16, "Tidak signifikan" = 17), name = NULL) +
+  labs(title = "(b) Pengaruh terhadap kepuasan", x = "Koefisien B (95% CI)", y = NULL) +
+  tema_gambar
+print(fig_forest)
+ggsave("output/canva_grafik_koefisien.png", fig_forest, width = 6, height = 3.6, dpi = 300, bg = "white")
+```
+
+**Gambar 3.** Nilai aktual vs prediksi model (titik dekat garis berarti
+prediksi akurat).
+
+```{r fig-aktual, fig.width=6, fig.height=5, dpi=300}
+plot_df <- data.frame(Prediksi = fitted(model), Aktual = dat$Y,
+                      Respon = seq_len(n_resp), Berpengaruh = seq_len(n_resp) %in% idx_cook)
+batas_min <- floor(min(c(plot_df$Prediksi, plot_df$Aktual))) - 1
+batas_max <- ceiling(max(c(plot_df$Prediksi, plot_df$Aktual))) + 1
+
+fig_aktual <- ggplot(plot_df, aes(x = Prediksi, y = Aktual)) +
+  geom_abline(intercept = 0, slope = 1, colour = pal[["maroon"]], linewidth = 1) +
+  geom_point(aes(colour = Berpengaruh, shape = Berpengaruh), size = 2.4, alpha = 0.85) +
+  geom_text(data = subset(plot_df, Berpengaruh), aes(label = paste0("#", Respon)),
+            nudge_x = 0.9, size = 3, colour = pal[["maroon"]]) +
+  scale_colour_manual(values = c("FALSE" = pal[["navy2"]], "TRUE" = pal[["maroon"]]), guide = "none") +
+  scale_shape_manual(values = c("FALSE" = 16, "TRUE" = 17), guide = "none") +
   coord_cartesian(xlim = c(batas_min, batas_max), ylim = c(batas_min, batas_max)) +
-  theme_classic(base_size = 12) +
-  theme(
-    axis.line = element_line(color = "#333333", linewidth = 0.6),
-    axis.text = element_text(color = "#111111")
-  )
+  labs(title = paste0("(c) Aktual vs prediksi (R\u00b2 = ", fmt(r2, 2), ")"),
+       x = "Prediksi model (skor)", y = "Aktual (skor)") +
+  tema_gambar
+print(fig_aktual)
 
-print(p)
+# Simpan resolusi 300 dpi untuk laporan
+ggsave("output/gambar1_aktual_vs_prediksi_R.png", fig_aktual, width = 6, height = 5, dpi = 300, bg = "white")
+ggsave("output/canva_grafik_aktual_vs_prediksi.png", fig_aktual, width = 6, height = 5, dpi = 300, bg = "white")
+```
 
-# Simpan otomatis sebagai gambar resolusi tinggi 300 dpi untuk poster
-ggsave("gambar1_aktual_vs_prediksi_R.png", plot = p, width = 6, height = 5, dpi = 300)
+# 9. Ringkasan Angka untuk Poster dan Checklist Luaran
+
+Semua angka yang dipakai di poster, diambil otomatis dari hasil
+analisis:
+
+```{r ringkasan-poster}
+ringkasan <- data.frame(
+  Angka = c("Jumlah responden", "Periode data", "Rentang r butir (validitas)", "r tabel",
+            "Rentang alpha Cronbach", "R2", "R2 adj.", "F(3, db)", "p uji F",
+            "B X1 | p", "B X2 | p", "B X3 | p",
+            "VIF maks.", "Shapiro-Wilk p", "Breusch-Godfrey p", "Breusch-Pagan p", "RESET p",
+            "Cook's D maks. (responden)", "% Setuju/SS untuk Y",
+            "RMSE data uji", "RMSE LOOCV", "SD Y",
+            "Prodi terbanyak", "Angkatan terbanyak"),
+  Nilai = c(n_resp, periode,
+            paste(fmt(min(valid_tab$r), 2), "-", fmt(max(valid_tab$r), 2)), fmt(r_kritis, 3),
+            paste(fmt(min(alpha_tab$alpha), 2), "-", fmt(max(alpha_tab$alpha), 2)),
+            fmt(r2, 3), fmt(r2adj, 3),
+            paste0(fmt(unname(fs[1]), 2), " (db = 3; ", df_res, ")"), fmt_p(p_F),
+            paste(fmt(koef["X1", "B"], 2), "|", p_tabel(koef["X1", "p"])),
+            paste(fmt(koef["X2", "B"], 2), "|", p_tabel(koef["X2", "p"])),
+            paste(fmt(koef["X3", "B"], 2), "|", p_tabel(koef["X3", "p"])),
+            fmt(max(vif_v), 2), p_tabel(t_sw$p.value), p_tabel(t_bg$p.value),
+            p_tabel(t_bp$p.value), p_tabel(t_reset$p.value),
+            paste0(fmt(max(cooks_d), 2), " (ke-", paste(idx_cook, collapse = ", "), ")"),
+            persen(pct_setuju$pct[pct_setuju$var == "Y"]),
+            fmt(rmse_test, 2), fmt(rmse_loo, 2), fmt(sd_y, 2),
+            paste0(prodi_top, " (", persen(pct_prodi), ")"),
+            paste0(ang_top, " (", persen(pct_ang), ")"))
+)
+knitr::kable(ringkasan, caption = "Tabel 11. Angka siap pakai untuk poster")
+```
+
+File grafik untuk Canva tersimpan di folder `output/`:
+`canva_grafik_koefisien.png`, `canva_grafik_likert.png`,
+`canva_grafik_aktual_vs_prediksi.png`.
+
+| Ketentuan | Status |
+|------------------------------------|------------------------------------|
+| Kuesioner penelitian | Lampirkan (Google Form / PDF) di repo GitHub |
+| Hasil survei (xlsx) | Lampirkan file `Statistika_UAS__Responses_.xlsx` |
+| Kode analisis R | File `analisis_siakang.Rmd` ini |
+| Poster 1080 x 1350 px, 1 lembar | Dibuat manual di Canva (grafik dari folder `output/`) |
+| Link GitHub di poster | Ubah `github_url` pada bagian YAML di atas |
+| Publikasi Instagram | Posting kolaborasi dengan `@infograteknik` |
+
+```{r sesi}
+sessionInfo()
 ```
